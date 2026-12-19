@@ -2,3 +2,4 @@ streamlit>=1.40
 cryptography>=42.0
 pandas>=2.0
 plotly>=5.20
+fpdf2>=2.7

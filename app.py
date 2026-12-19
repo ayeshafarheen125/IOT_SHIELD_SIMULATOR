@@ -2,7 +2,9 @@
 import json, os, sqlite3, time, uuid
 import pandas as pd
 import plotly.express as px
+import plotly.graph_objects as go
 import streamlit as st
+from fpdf import FPDF
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
@@ -22,15 +24,43 @@ OAEP = padding.OAEP(mgf=padding.MGF1(hashes.SHA256()), algorithm=hashes.SHA256()
 PSS = padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=padding.PSS.MAX_LENGTH)
 
 # ---------------------------------------------------------------- styling
+ICONS = {"Smart Lock": "🔒", "Smart Light": "💡", "Camera": "📷", "Sensor": "🌡️"}
 st.markdown("""<style>
 #MainMenu, footer {visibility:hidden;}
-.hero {background:linear-gradient(90deg,#0e7490,#1d4ed8); padding:1.3rem 1.6rem; border-radius:14px; margin-bottom:1.2rem;}
-.hero h1 {margin:0; font-size:1.7rem; color:#fff;} .hero p {margin:.3rem 0 0; color:#dbeafe;}
-[data-testid="stMetric"] {background:#111B2E; border:1px solid #1f2d46; padding:14px 18px; border-radius:12px;}
+.stApp {background: radial-gradient(circle at 15% 0%, #12264a 0%, #0B1220 45%);}
+[data-testid="stSidebar"] {background:#0a1628; border-right:1px solid #1f2d46;}
+.hero {background:linear-gradient(120deg,#0e7490,#1d4ed8,#7c3aed); background-size:200% 200%; animation:flow 8s ease infinite;
+       padding:1.5rem 1.8rem; border-radius:16px; margin-bottom:1rem; box-shadow:0 10px 30px rgba(29,78,216,.25);}
+.hero h1 {margin:0; font-size:1.8rem; color:#fff;} .hero p {margin:.3rem 0 0; color:#dbeafe;}
+@keyframes flow {0%{background-position:0% 50%} 50%{background-position:100% 50%} 100%{background-position:0% 50%}}
+.banner {padding:.85rem 1.2rem; border-radius:12px; margin-bottom:1rem; font-weight:600;}
+.safe {background:rgba(34,197,94,.12); border:1px solid #22c55e; color:#86efac;}
+.threat {background:rgba(239,68,68,.18); border:1px solid #ef4444; color:#fecaca; animation:pulse 1.2s infinite;}
+@keyframes pulse {0%{box-shadow:0 0 0 0 rgba(239,68,68,.6)} 100%{box-shadow:0 0 0 14px rgba(239,68,68,0)}}
+[data-testid="stMetric"] {background:linear-gradient(145deg,#14213a,#0f1a30); border:1px solid #23355a; border-left:4px solid #22d3ee;
+                          padding:14px 18px; border-radius:12px;}
+.dev {background:#111B2E; border:1px solid #23355a; border-radius:14px; padding:14px; text-align:center; margin-bottom:.6rem;}
+.dev .ic {font-size:2rem;} .dev b {display:block; margin-top:.2rem;} .dev small {color:#94a3b8;}
+.pill {display:inline-block; padding:2px 10px; border-radius:99px; font-size:.75rem; font-weight:600; margin-top:.4rem;}
+.Active {background:rgba(34,197,94,.2); color:#4ade80;} .Blocked {background:rgba(239,68,68,.2); color:#f87171;}
+.Disabled {background:rgba(148,163,184,.2); color:#cbd5e1;}
+.stButton>button {border-radius:10px; transition:transform .15s, box-shadow .15s;}
+.stButton>button:hover {transform:translateY(-2px); box-shadow:0 6px 16px rgba(34,211,238,.25);}
 </style>""", unsafe_allow_html=True)
 
 def header(title, sub):
     st.markdown(f'<div class="hero"><h1>🛡️ {title}</h1><p>{sub}</p></div>', unsafe_allow_html=True)
+
+@st.fragment(run_every="3s")
+def threat_banner():
+    """Refreshes itself every 3 s and warns when critical events happened recently."""
+    rows = q("SELECT kind, device FROM events WHERE severity='Critical' AND ts>? ORDER BY ts DESC", (time.time() - 30,))
+    if rows:
+        kinds = ", ".join(sorted({r["kind"] for r in rows}))
+        st.markdown(f'<div class="banner threat">🚨 ATTACK DETECTED - {len(rows)} critical event(s) in the last 30s '
+                    f'({kinds}) · latest target: {rows[0]["device"]}</div>', unsafe_allow_html=True)
+    else:
+        st.markdown('<div class="banner safe">✅ All systems secure - no active threats detected</div>', unsafe_allow_html=True)
 
 # ---------------------------------------------------------------- database
 def q(sql, args=()):
@@ -153,19 +183,35 @@ def page_dashboard():
     c[1].metric("Blocked / disabled", int((dev["Status"] != "Active").sum()) if len(dev) else 0)
     c[2].metric("Accepted packets", int((ev["result"] == "Accepted").sum()))
     c[3].metric("Security alerts", int((ev["severity"] == "Critical").sum()))
+    st.subheader("Devices")
+    cols = st.columns(4)
+    for k, r in dev.iterrows():
+        cols[k % 4].markdown(f'<div class="dev"><div class="ic">{ICONS.get(r["Type"], "📟")}</div><b>{r["Device ID"]}</b>'
+                             f'<small>{r["Type"]}</small><br><span class="pill {r["Status"]}">{r["Status"]}</span></div>',
+                             unsafe_allow_html=True)
     if ev.empty:
-        st.info("No events yet. Send a command or run an attack from the sidebar.")
+        st.info("No events yet. Send a command or launch an attack from the sidebar.")
         return
-    left, right = st.columns(2)
+    recent = q("SELECT COUNT(*) n FROM events WHERE severity='Critical' AND ts>?", (time.time() - 300,))[0]["n"]
+    level = "HIGH" if recent > 3 else "MEDIUM" if recent else "LOW"
+    g, l, r = st.columns(3)
+    g.plotly_chart(go.Figure(go.Indicator(mode="gauge+number", value=min(recent, 10), title={"text": f"Threat level: {level}"},
+        gauge={"axis": {"range": [0, 10]}, "bar": {"color": "#22d3ee"},
+               "steps": [{"range": [0, 1], "color": "#14532d"}, {"range": [1, 4], "color": "#854d0e"}, {"range": [4, 10], "color": "#7f1d1d"}]}))
+        .update_layout(height=300, template="plotly_dark", paper_bgcolor="rgba(0,0,0,0)"), width="stretch")
     rej = ev[ev["result"] == "Rejected"]["kind"].value_counts().reset_index()
     if not rej.empty:
-        left.plotly_chart(px.bar(rej, x="kind", y="count", title="Threats by type", color="kind", template="plotly_dark")
-                          .update_layout(showlegend=False, height=330), width="stretch")
-    right.plotly_chart(px.pie(ev, names="result", hole=0.55, title="Accepted vs rejected", template="plotly_dark",
-                              color="result", color_discrete_map={"Accepted": "#22c55e", "Rejected": "#ef4444"})
-                       .update_layout(height=330), width="stretch")
+        l.plotly_chart(px.bar(rej, x="kind", y="count", title="Threats by type", color="kind", template="plotly_dark")
+                       .update_layout(showlegend=False, height=300, paper_bgcolor="rgba(0,0,0,0)"), width="stretch")
+    r.plotly_chart(px.pie(ev, names="result", hole=0.55, title="Accepted vs rejected", template="plotly_dark",
+                          color="result", color_discrete_map={"Accepted": "#22c55e", "Rejected": "#ef4444"})
+                   .update_layout(height=300, paper_bgcolor="rgba(0,0,0,0)"), width="stretch")
+    ev["when"] = pd.to_datetime(ev["time"])
+    st.plotly_chart(px.histogram(ev, x="when", color="result", nbins=30, title="Activity timeline", template="plotly_dark",
+                                 color_discrete_map={"Accepted": "#22c55e", "Rejected": "#ef4444"})
+                    .update_layout(height=280, paper_bgcolor="rgba(0,0,0,0)", xaxis_title=None), width="stretch")
     st.subheader("Latest alerts")
-    st.dataframe(ev[ev["severity"] == "Critical"].head(8), hide_index=True, width="stretch")
+    st.dataframe(ev[ev["severity"] == "Critical"].drop(columns="when").head(8), hide_index=True, width="stretch")
 
 def page_devices():
     header("Device Management", "Register, enable, disable and unblock simulated IoT devices")
@@ -215,8 +261,22 @@ def page_send():
         with st.expander("Inspect the packet sent over the network"):
             st.json({k: (v if k in ("device_id", "packet_id") else v[:48] + "…") for k, v in packet.items()})
 
+def run_attack(name, dev, cmd):
+    good = lambda: build_packet(dev["id"], cmd, dev["priv"])
+    if name == "Unauthorized device":
+        packets = [build_packet("ROGUE-99", cmd, new_key_pem())]
+    elif name == "Message tampering":
+        p = good(); c = bytearray(bytes.fromhex(p["ciphertext"])); c[0] ^= 1; p["ciphertext"] = c.hex(); packets = [p]
+    elif name == "Replay attack":
+        p = good(); packets = [p, p]
+    elif name == "Brute force":
+        wrong = new_key_pem(); packets = [build_packet(dev["id"], cmd, wrong) for _ in range(MAX_FAILS + 1)]
+    else:
+        packets = [good() for _ in range(MAX_REQ + 2)]
+    return [receive(p) for p in packets]
+
 def page_attacks():
-    header("Attack Lab", "Simulate common attacks and watch the IDS respond")
+    header("Attack Lab", "Simulate common attacks and watch the IDS respond in real time")
     devs = q("SELECT * FROM devices")
     if not devs:
         st.warning("Register a device first."); return
@@ -224,37 +284,54 @@ def page_attacks():
     dev = next(d for d in devs if d["id"] == chosen)
     cmd = dev["perms"].split(",")[0]
     attacks = {
-        "Unauthorized device": "An unregistered device sends a command.",
-        "Message tampering": "One byte of a valid packet is modified.",
-        "Replay attack": "A valid packet is sent twice.",
-        "Brute force": "Repeated packets signed with a wrong key.",
-        "Request flooding": "Many valid requests in a few seconds."}
-    cols = st.columns(len(attacks))
-    for col, (name, desc) in zip(cols, attacks.items()):
+        "Unauthorized device": ("👤", "An unregistered device sends a command."),
+        "Message tampering": ("✂️", "One byte of a valid packet is modified."),
+        "Replay attack": ("🔁", "A valid packet is sent twice."),
+        "Brute force": ("🔨", "Repeated packets signed with a wrong key."),
+        "Request flooding": ("🌊", "Many valid requests in a few seconds.")}
+    for col, (name, (icon, desc)) in zip(st.columns(len(attacks)), attacks.items()):
         with col.container(border=True):
-            st.markdown(f"**{name}**"); st.caption(desc)
+            st.markdown(f"### {icon}"); st.markdown(f"**{name}**"); st.caption(desc)
             if st.button("Launch", key=name, width="stretch"):
-                st.session_state.attack = name
-    name = st.session_state.get("attack")
-    if not name:
+                with st.spinner("Running attack..."):
+                    st.session_state.result = (name, chosen, run_attack(name, dev, cmd))
+                st.session_state.fresh = True
+                st.rerun()  # refresh so the threat banner shows the new alert immediately
+    if "result" not in st.session_state:
         return
-    with st.spinner("Running attack..."):
-        good = lambda: build_packet(dev["id"], cmd, dev["priv"])
-        if name == "Unauthorized device":
-            packets = [build_packet("ROGUE-99", cmd, new_key_pem())]
-        elif name == "Message tampering":
-            p = good(); c = bytearray(bytes.fromhex(p["ciphertext"])); c[0] ^= 1; p["ciphertext"] = c.hex(); packets = [p]
-        elif name == "Replay attack":
-            p = good(); packets = [p, p]
-        elif name == "Brute force":
-            wrong = new_key_pem(); packets = [build_packet(dev["id"], cmd, wrong) for _ in range(MAX_FAILS + 1)]
-        else:
-            packets = [good() for _ in range(MAX_REQ + 2)]
-        results = [receive(p) for p in packets]
-    st.subheader(f"Result: {name}")
+    name, target, results = st.session_state.result
+    if st.session_state.pop("fresh", False):
+        st.toast(f"{name} detected on {target}!", icon="🚨")
+    blocked = q("SELECT 1 FROM devices WHERE id=? AND blocked_until>?", (target, time.time()))
+    st.error(f"🚨 **WARNING: {name.upper()} detected** targeting `{target}`. "
+             f"{sum(not ok for ok, _ in results)} of {len(results)} packets rejected by the gateway."
+             + (f" 🔒 Device automatically blocked for {BLOCK_SECS}s." if blocked else ""))
     for i, (ok, msg) in enumerate(results, 1):
         (st.success if ok else st.error)(f"Packet {i}: {'Accepted' if ok else 'Rejected'} - {msg}")
-    st.session_state.attack = None
+
+def make_pdf(ev):
+    t = lambda x: str(x).encode("latin-1", "replace").decode("latin-1")
+    pdf = FPDF(orientation="L"); pdf.add_page()
+    pdf.set_font("Helvetica", "B", 20); pdf.cell(0, 10, "IoTShield Security Report", new_x="LMARGIN", new_y="NEXT")
+    pdf.set_font("Helvetica", "", 10)
+    pdf.cell(0, 6, f"Generated {time.strftime('%Y-%m-%d %H:%M:%S')}  |  Information Security Lab", new_x="LMARGIN", new_y="NEXT")
+    pdf.ln(3); pdf.set_font("Helvetica", "B", 12); pdf.cell(0, 8, "Summary", new_x="LMARGIN", new_y="NEXT"); pdf.set_font("Helvetica", "", 10)
+    stats = [("Total events", len(ev)), ("Accepted packets", int((ev["result"] == "Accepted").sum())),
+             ("Rejected packets", int((ev["result"] == "Rejected").sum())), ("Critical alerts", int((ev["severity"] == "Critical").sum()))]
+    for k, v in stats + [(f"  - {a}", n) for a, n in ev[ev["result"] == "Rejected"]["kind"].value_counts().items()]:
+        pdf.cell(0, 6, f"{k}: {v}", new_x="LMARGIN", new_y="NEXT")
+    pdf.ln(4); pdf.set_font("Helvetica", "B", 12); pdf.cell(0, 8, "Recent events (latest 60)", new_x="LMARGIN", new_y="NEXT")
+    widths = [38, 30, 42, 24, 22, 101]
+    pdf.set_fill_color(14, 116, 144); pdf.set_text_color(255); pdf.set_font("Helvetica", "B", 9)
+    for w, h in zip(widths, ["Time", "Device", "Type", "Result", "Severity", "Detail"]):
+        pdf.cell(w, 7, h, fill=True)
+    pdf.ln(); pdf.set_text_color(0); pdf.set_font("Helvetica", "", 8)
+    for _, r in ev.head(60).iterrows():
+        pdf.set_text_color(185, 28, 28) if r["severity"] == "Critical" else pdf.set_text_color(0)
+        for w, v in zip(widths, r[["time", "device", "kind", "result", "severity", "detail"]]):
+            pdf.cell(w, 6, t(v)[:60], border="B")
+        pdf.ln()
+    return bytes(pdf.output())
 
 def page_logs():
     header("Logs & Reports", "Review security events and export a report")
@@ -262,9 +339,10 @@ def page_logs():
     sev = st.multiselect("Severity", ["Info", "Warning", "Critical"], default=["Info", "Warning", "Critical"])
     view = ev[ev["severity"].isin(sev)]
     st.dataframe(view, hide_index=True, width="stretch")
-    a, b, _ = st.columns([1, 1, 3])
-    a.download_button("Download CSV report", view.to_csv(index=False), "iotshield_report.csv", "text/csv", type="primary")
-    if b.button("Clear logs"):
+    a, b, c, _ = st.columns([1.2, 1.2, 1, 2])
+    a.download_button("📄 Download PDF", make_pdf(view), "iotshield_report.pdf", "application/pdf", type="primary")
+    b.download_button("📊 Download CSV", view.to_csv(index=False), "iotshield_report.csv", "text/csv")
+    if c.button("Clear logs"):
         q("DELETE FROM events"); q("DELETE FROM seen"); st.rerun()
 
 # ---------------------------------------------------------------- app
@@ -279,4 +357,5 @@ with st.sidebar:
     st.caption("**Crypto:** AES-256-GCM · RSA-OAEP · SHA-256 · RSA-PSS")
     st.caption(f"**IDS rules:** {MAX_FAILS} failed auths/{FAIL_WINDOW}s · {MAX_REQ} requests/{REQ_WINDOW}s · block {BLOCK_SECS}s")
     st.caption("Information Security Lab · BS (AI) 2025-2029")
+threat_banner()
 PAGES[choice]()
