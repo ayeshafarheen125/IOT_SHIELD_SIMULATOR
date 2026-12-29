@@ -1,0 +1,10 @@
+keys/
+certs/
+*.db
+*.db-*
+*.log
+security_report.*
+mosquitto.conf
+acl.txt
+__pycache__/
+.env

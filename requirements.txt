@@ -1,0 +1,6 @@
+cryptography>=42
+pandas
+fpdf2
+paho-mqtt>=2.0
+streamlit
+plotly
