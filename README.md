@@ -7,8 +7,6 @@ Also: live-refreshing charts, event search and filters, optional Gmail alerts
 (set `ALERT_EMAIL` and `ALERT_PASSWORD`, an app password, before starting) and a tamper-evident event log.
 The log check detects edited or deleted entries, but not removal of the newest ones, and not changes by someone who has the master secret.
 
-## Run in Google Colab
-Upload `IoTShield_Colab.ipynb` and run the cells from top to bottom.
 
 ## Run on Linux (Ubuntu)
 ```bash
